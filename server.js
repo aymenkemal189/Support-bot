@@ -1,10 +1,12 @@
 // Hulu Bet Support Bot — Telegram <-> Admin relay. No database. Webhook (works with Render free sleep).
-// ENV: BOT_TOKEN, ADMIN_ID   (RENDER_EXTERNAL_URL is set by Render automatically)
+// ENV: BOT_TOKEN, ADMIN_ID, AGENT_IDS (comma separated, optional)   (RENDER_EXTERNAL_URL is set by Render automatically)
 const http = require('http');
 const crypto = require('crypto');
 
 const T = process.env.BOT_TOKEN;
 const ADMIN = String(process.env.ADMIN_ID || '').trim();
+const AGENTS = (process.env.AGENT_IDS || process.env.AGENT_ID || '').split(',').map(x => x.trim()).filter(Boolean);
+const STAFF = [...new Set([ADMIN, ...AGENTS])];
 const PORT = process.env.PORT || 3000;
 const BASE = (process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '').replace(/\/$/, '');
 if (!T || !ADMIN) { console.error('BOT_TOKEN and ADMIN_ID required'); process.exit(1); }
@@ -26,19 +28,22 @@ async function handle(u) {
   if (!msg || !msg.chat || msg.chat.type !== 'private') return;
   const uid = String(msg.from.id);
 
-  // ---------- ADMIN ----------
-  if (uid === ADMIN) {
+  // ---------- ADMIN / AGENT ----------
+  if (STAFF.includes(uid)) {
     if (msg.text && msg.text.startsWith('/start'))
-      return api('sendMessage', { chat_id: ADMIN, text: '✅ Admin ዝግጁ ነው።\nተጠቃሚ መልእክት ሲልክ እዚህ ይደርስሃል። ለመመለስ የመልእክቱን Reply አድርግ።' });
+      return api('sendMessage', { chat_id: uid, text: '✅ ዝግጁ ነው።\nተጠቃሚ መልእክት ሲልክ እዚህ ይደርስሃል። ለመመለስ የመልእክቱን Reply አድርግ።' });
     const r = msg.reply_to_message;
     const src = r && (r.text || r.caption || '');
     const m = src && src.match(/🆔 (\d+)/);
-    if (!m) return api('sendMessage', { chat_id: ADMIN, text: '↩️ ለመመለስ የተጠቃሚውን መልእክት (🆔 ያለበትን) Reply አድርግ።' });
+    if (!m) return api('sendMessage', { chat_id: uid, text: '↩️ ለመመለስ የተጠቃሚውን መልእክት (🆔 ያለበትን) Reply አድርግ።' });
     const res = msg.text
       ? await api('sendMessage', { chat_id: m[1], text: msg.text })
-      : await api('copyMessage', { chat_id: m[1], from_chat_id: ADMIN, message_id: msg.message_id });
-    if (!res.ok) return api('sendMessage', { chat_id: ADMIN, text: '❌ አልደረሰም: ' + res.description, reply_to_message_id: msg.message_id });
-    return api('setMessageReaction', { chat_id: ADMIN, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] });
+      : await api('copyMessage', { chat_id: m[1], from_chat_id: uid, message_id: msg.message_id });
+    if (!res.ok) return api('sendMessage', { chat_id: uid, text: '❌ አልደረሰም: ' + res.description, reply_to_message_id: msg.message_id });
+    const who = [msg.from.first_name, msg.from.username && '@' + msg.from.username].filter(Boolean).join(' ');
+    for (const s of STAFF) if (s !== uid)
+      await api('sendMessage', { chat_id: s, text: `✅ ${who} መለሰ → 🆔 ${m[1]}\n\n${msg.text || msg.caption || '[ሚዲያ]'}` });
+    return api('setMessageReaction', { chat_id: uid, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] });
   }
 
   // ---------- USER ----------
@@ -54,17 +59,17 @@ async function handle(u) {
   const f = msg.from;
   const name = [f.first_name, f.last_name].filter(Boolean).join(' ');
   const header = `👤 ${name}${f.username ? ' @' + f.username : ''}\n🆔 ${uid}`;
-  let ok;
-  if (msg.text) {
-    ok = (await api('sendMessage', { chat_id: ADMIN, text: header + '\n\n' + msg.text })).ok;
-  } else if (CAPTIONABLE.some(k => msg[k])) {
-    ok = (await api('copyMessage', {
-      chat_id: ADMIN, from_chat_id: uid, message_id: msg.message_id,
-      caption: (header + '\n\n' + (msg.caption || '')).slice(0, 1024),
-    })).ok;
-  } else {
-    const h = await api('sendMessage', { chat_id: ADMIN, text: header });
-    ok = h.ok && (await api('copyMessage', { chat_id: ADMIN, from_chat_id: uid, message_id: msg.message_id, reply_to_message_id: h.result.message_id })).ok;
+  let ok = false;
+  for (const to of STAFF) {
+    let r1;
+    if (msg.text) r1 = await api('sendMessage', { chat_id: to, text: header + '\n\n' + msg.text });
+    else if (CAPTIONABLE.some(k => msg[k]))
+      r1 = await api('copyMessage', { chat_id: to, from_chat_id: uid, message_id: msg.message_id, caption: (header + '\n\n' + (msg.caption || '')).slice(0, 1024) });
+    else {
+      const h = await api('sendMessage', { chat_id: to, text: header });
+      r1 = h.ok ? await api('copyMessage', { chat_id: to, from_chat_id: uid, message_id: msg.message_id, reply_to_message_id: h.result.message_id }) : h;
+    }
+    if (r1.ok) ok = true;
   }
   return api('sendMessage', { chat_id: uid, text: ok ? '✅ መልእክትዎ ደርሶናል፣ በቅርቡ እንመልሳለን።' : '⚠️ ችግር ተፈጥሯል፣ እባክዎ ደግመው ይሞክሩ።', reply_markup: KB });
 }
