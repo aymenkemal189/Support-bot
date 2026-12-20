@@ -130,6 +130,16 @@ http.createServer((req, res) => {
       try { await handle(JSON.parse(body)); } catch (e) { console.error(e); }
       res.writeHead(200); res.end('ok');
     });
+  } else if (req.url === '/setup') {
+    // Open https://YOUR-APP.onrender.com/setup in a browser: re-registers the webhook and shows its status
+    (async () => {
+      const url = (BASE || 'https://' + req.headers.host) + '/hook';
+      const set = await api('setWebhook', { url, secret_token: SECRET, allowed_updates: ['message'] });
+      const info = await api('getWebhookInfo', {});
+      const me = await api('getMe', {});
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ bot: me.result && me.result.username, setWebhook: set, webhook: info.result }, null, 2));
+    })();
   } else { res.writeHead(200); res.end('Support bot running'); }
 }).listen(PORT, async () => {
   console.log('Listening on', PORT);
